@@ -33,6 +33,7 @@ public class EnphaseCollectorProperties {
     @DateTimeFormat(pattern = "yyyy-MM-dd")
     private LocalDate effectiveRateDate;
     private InfluxResource influxdbResource;
+    private ProtectedHTTPResource influxdbMigrationSource;   // Old 1.8 server, while migrating to 2.x
     private PvOutputResource pvOutputResource;
     private MqttResource mqttResource;
 
@@ -152,7 +153,7 @@ public class EnphaseCollectorProperties {
     @NoArgsConstructor
     public static class InfluxResource extends ProtectedHTTPResource {
         private String org = "hzindustries";     // InfluxDB 2.x organisation
-        private Integer retentionDays;           // Unset means 365, 0 means keep forever
+        private Integer retentionDays;           // Unset or 0 means keep forever
     }
 
     @Data

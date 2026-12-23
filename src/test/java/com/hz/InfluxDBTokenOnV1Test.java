@@ -7,9 +7,13 @@ import com.hz.metrics.Metric;
 import com.hz.models.events.MetricCollectionEvent;
 import com.hz.services.InfluxService;
 import org.influxdb.InfluxDB;
+import org.influxdb.InfluxDBFactory;
 import org.influxdb.dto.Query;
 import org.influxdb.dto.QueryResult;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.InfluxDBContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -28,6 +32,13 @@ class InfluxDBTokenOnV1Test {
 	@Container
 	private static final InfluxDBContainer<?> influx = new InfluxDBContainer<>(DockerImageName.parse("influxdb:1.8"))
 			.withAuthEnabled(false);
+
+	@BeforeEach
+	void emptyServer() {
+		try (InfluxDB admin = InfluxDBFactory.connect("http://" + influx.getHost() + ":" + influx.getFirstMappedPort())) {
+			admin.query(new Query("DROP DATABASE solardb"));
+		}
+	}
 
 	@Test
 	void a7TokenOnVersion1CreatesTheDatabase() {
@@ -52,6 +63,35 @@ class InfluxDBTokenOnV1Test {
 					.singleElement().extracting(row -> row.get(1)).isEqualTo("720h0m0s");
 			assertThat(rows(database, "SELECT value FROM \"" + Metric.METRIC_PRODUCTION_CURRENT + "\""))
 					.singleElement().extracting(row -> row.get(1)).isEqualTo(12.5);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void newDatabaseKeepsEverythingAndAnExistingOneItsLimit(boolean withToken) {
+		EnphaseCollectorProperties.InfluxResource resource = new EnphaseCollectorProperties.InfluxResource();
+		resource.setHost(influx.getHost());
+		resource.setPort(influx.getFirstMappedPort());
+		if (withToken) {
+			resource.setToken("made-up-token");
+		}
+		EnphaseCollectorProperties properties = new EnphaseCollectorProperties();
+		properties.setInfluxdbResource(resource);
+
+		assertThat(retentionAfterStart(properties, "DROP DATABASE solardb")).isEqualTo("0s");
+		assertThat(retentionAfterStart(properties, "ALTER RETENTION POLICY autogen ON solardb DURATION 365d")).isEqualTo("8760h0m0s");
+	}
+
+	private static Object retentionAfterStart(EnphaseCollectorProperties properties, String before) {
+		try (InfluxDB admin = InfluxDBFactory.connect(properties.getInfluxdbResource().getUrl())) {
+			admin.query(new Query(before));
+		}
+		InfluxDBSetup setup = new InfluxDBSetup(properties);
+		try (InfluxDB database = new InfluxDBConfig(properties).destinationInfluxDB(setup)) {
+			new InfluxService(database, setup).metricListener(new MetricCollectionEvent(new Object(), LocalDateTime.now(), List.of(new Metric(Metric.METRIC_PRODUCTION_CURRENT, BigDecimal.valueOf(7.5)))));
+			database.flush();
+			assertThat(rows(database, "SELECT value FROM \"" + Metric.METRIC_PRODUCTION_CURRENT + "\"")).isNotEmpty();
+			return rows(database, "SHOW RETENTION POLICIES ON solardb").getFirst().get(1);
 		}
 	}
 

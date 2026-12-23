@@ -39,7 +39,7 @@ public class InfluxDBSetup {
 	private static final String RETENTION_POLICY = "autogen";
 	private static final String UPGRADED_BUCKET_NAME = SOLAR_DATABASE_NAME + "/" + RETENTION_POLICY;
 	private static final int SECONDS_PER_DAY = 86400;
-	private static final int DEFAULT_RETENTION_DAYS = 365;
+	private static final int KEEP_EVERYTHING = 0;
 	private static final Duration REJECTED_RETRY_INTERVAL = Duration.ofMinutes(5);
 
 	private final EnphaseCollectorProperties.InfluxResource influx;
@@ -135,7 +135,7 @@ public class InfluxDBSetup {
 
 	private void createDatabase() throws IOException {
 		int days = retentionDays();
-		String query = "CREATE DATABASE \"%s\" WITH DURATION %s".formatted(SOLAR_DATABASE_NAME, days > 0 ? days + "d" : "INF");
+		String query = "CREATE DATABASE \"%s\"%s".formatted(SOLAR_DATABASE_NAME, days > 0 ? " WITH DURATION " + days + "d" : "");
 		try {
 			send(request(url("query").build()).post(new FormBody.Builder().add("q", query).build()).build());
 		} catch (RejectedException e) {
@@ -209,7 +209,7 @@ public class InfluxDBSetup {
 	}
 
 	private int retentionDays() {
-		return influx.getRetentionDays() == null ? DEFAULT_RETENTION_DAYS : influx.getRetentionDays();
+		return influx.getRetentionDays() == null ? KEEP_EVERYTHING : influx.getRetentionDays();
 	}
 
 	private HttpUrl.Builder url(String path) {

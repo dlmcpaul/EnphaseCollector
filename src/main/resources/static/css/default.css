@@ -192,3 +192,73 @@
         background: var(--gradient-color-red);
     }
 }
+
+/*=============== INFLUXDB MIGRATION ===============*/
+.migration-text {
+    overflow-wrap: anywhere;
+}
+
+/* long lists scroll inside the page, a metric per panel makes them long */
+.migration-scroll {
+    max-height: 22rem;
+    overflow-y: auto;
+}
+
+.migration-scroll thead th {
+    position: sticky;
+    top: 0;
+    background-color: var(--bulma-scheme-main);
+}
+
+/* flush with the tabs on wide screens, like the other tabs, but not against the edge of a phone */
+@media screen and (max-width: 768px) {
+    .migration-text {
+        padding: 0 .75rem;
+    }
+}
+
+/* white on the theme's primary colour is too faint to read, so this page uses a darker shade */
+.migration-text .button.is-primary {
+    background-color: hsl(171, 100%, 22%);
+    border-color: transparent;
+    color: #fff;
+}
+
+.migration-text .button.is-primary:hover {
+    background-color: hsl(171, 100%, 18%);
+}
+
+.migration-text .button:disabled {
+    background-color: #ededed;
+    border-color: #d0d0d0;
+    color: #595959;
+    opacity: 1;
+}
+
+.migration-text .buttons .button {
+    white-space: normal;
+    height: auto;
+}
+
+.migration-text .button:focus-visible,
+.migration-text summary:focus-visible,
+.migration-text .migration-scroll:focus-visible {
+    outline: 3px solid #1f5fbf;
+    outline-offset: 2px;
+}
+
+/* errors must stand out from the pale boxes around them */
+.migration-text .mig-alert {
+    background-color: #a50f2d;
+    color: #fff;
+}
+
+.migration-text .mig-alert li + li {
+    margin-top: .5rem;
+}
+
+.mig-one-line {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

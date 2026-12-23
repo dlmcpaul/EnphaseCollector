@@ -83,21 +83,21 @@ class InfluxDBSetupTest {
 		app.collect(123.5);
 
 		assertThat(server.values()).containsExactly(123.5);
-		assertThat(server.retentionSeconds("solardb")).isEqualTo(Duration.ofDays(365).toSeconds());
+		assertThat(server.retentionSeconds("solardb")).isZero();
 		assertThat(server.retentionSeconds("collectorStats")).isEqualTo(Duration.ofHours(24).toSeconds());
 	}
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void a1RetentionZeroKeepsDataForever(String image) throws IOException {
+	void a1RetentionDaysLimitTheHistory(String image) throws IOException {
 		Server server = emptyServer(image);
 		EnphaseCollectorProperties properties = server.properties(ADMIN_TOKEN);
-		properties.getInfluxdbResource().setRetentionDays(0);
+		properties.getInfluxdbResource().setRetentionDays(30);
 
 		app(properties).collect(1.5);
 
 		assertThat(server.values()).containsExactly(1.5);
-		assertThat(server.retentionSeconds("solardb")).isZero();
+		assertThat(server.retentionSeconds("solardb")).isEqualTo(Duration.ofDays(30).toSeconds());
 	}
 
 	@ParameterizedTest

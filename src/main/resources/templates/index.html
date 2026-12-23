@@ -31,6 +31,7 @@
                 <li id="quarterly"><a id="quarterly-event">Quarter</a></li>
                 <li id="qna"><a id="qna-event">Q & A</a></li>
                 <li id="timeline"><a id="timeline-event">Timeline</a></li>
+                <li id="migration" data-th-if="${influxMigration}"><a id="migration-event" href="#migration-data">Migration</a></li>
             </ul>
         </nav>
         <div id="live-data" role="main">
@@ -49,6 +50,9 @@
         <div data-th-replace="~{historyChartFragment :: historyChart('quarterly')}"></div>
         <div data-th-replace="~{qnaFragment :: qna}"></div>
         <div data-th-replace="~{timeFragment :: timeline(${timeline})}"></div>
+        <th:block data-th-if="${influxMigration}">
+            <div data-th-replace="~{influxMigrationFragment :: migration}"></div>
+        </th:block>
     </div>
 </section>
 <footer class="footer px-0 py-0 has-background-white">
@@ -82,6 +86,7 @@
 <script data-th-src="@{/js/qna.js}"></script>
 <script data-th-src="@{/js/charts.js}"></script>
 <script data-th-src="@{/js/tabs.js}"></script>
+<script data-th-if="${influxMigration}" data-th-src="@{/js/migration.js}"></script>
 <script data-th-src="@{/initUI.js}"></script>
 </body>
 </html>

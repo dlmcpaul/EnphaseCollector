@@ -8,6 +8,10 @@ const exportLimit= /*[[${exportLimit}]]*/ 0;
 setupCharts(tz, contextPath, refreshInterval, exportLimit);
 setupClickEvents(contextPath);
 setupQnA();
+// the script is only loaded when a migration is configured
+if (typeof setupMigration === "function") {
+    setupMigration(contextPath);
+}
 
 document.getElementById("time-bar-id").style.setProperty('--duration', refreshBarInterval);
 

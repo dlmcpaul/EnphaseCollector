@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" lang="en">
+
+<body>
+<div th:fragment="migration" id="migration-data" class="is-hidden pb-6 migration-text" role="main">
+    <h2 class="title has-text-centered has-text-weight-semibold mb-1">Database Migration</h2>
+    <p class="subtitle is-6 has-text-centered mt-0 mb-2">From InfluxDB 1.8 to 2.x</p>
+
+    <div id="mig-offline" class="notification mig-alert py-3 mb-3 is-hidden" role="alert">
+        <span class="icon mr-1"><i class="fas fa-plug" aria-hidden="true"></i></span>
+        <span id="mig-offline-text"></span>
+    </div>
+
+    <div aria-live="polite">
+        <div id="mig-error" class="notification mig-alert px-5 py-4 mb-3 is-hidden">
+            <p class="has-text-weight-semibold is-flex is-align-items-flex-start">
+                <span class="icon mr-2 is-flex-shrink-0"><i class="fas fa-times-circle" aria-hidden="true"></i></span>
+                <span id="mig-error-title"></span>
+            </p>
+            <ul id="mig-problems" class="mt-2"></ul>
+            <p id="mig-error-text" class="mt-2"></p>
+        </div>
+    </div>
+
+    <section id="mig-rollback" class="notification px-5 py-4 mb-4" aria-labelledby="mig-rollback-title">
+        <div aria-live="polite" class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-align-items-center is-column-gap-5">
+            <h3 class="title is-4 mb-1 is-flex is-align-items-flex-start">
+                <span class="icon mr-2 is-flex-shrink-0"><i id="mig-rollback-icon" class="fas fa-hourglass-half" aria-hidden="true"></i></span>
+                <span id="mig-rollback-title">Checking whether you can go back to InfluxDB 1.8</span>
+            </h3>
+            <p>Right now: <strong id="mig-now">loading</strong><strong id="mig-now-percent" aria-live="off"></strong></p>
+        </div>
+        <p id="mig-rollback-reason" class="mt-1"></p>
+        <p id="mig-rollback-range" class="has-text-weight-semibold is-hidden"></p>
+        <p class="mt-1 is-flex is-align-items-flex-start mig-detail">
+            <span class="icon mr-1 is-flex-shrink-0"><i class="fas fa-shield-alt" aria-hidden="true"></i></span>
+            <span id="mig-safety">Existing readings on the old server are never changed or deleted, only missing ones added.</span>
+        </p>
+        <dl class="is-flex is-flex-wrap-wrap is-column-gap-5 is-size-7 mt-2 mig-detail">
+            <div><dt class="is-inline">Newest reading on the old server:</dt> <dd id="mig-rollback-newest" class="is-inline has-text-weight-semibold">unknown</dd></div>
+            <div><dt class="is-inline">Waiting to be written to it:</dt> <dd id="mig-rollback-queue" class="is-inline has-text-weight-semibold">unknown</dd></div>
+            <div><dt class="is-inline">Last checked:</dt> <dd id="mig-rollback-checked" class="is-inline has-text-weight-semibold">not yet</dd></div>
+        </dl>
+        <details class="mt-2">
+            <summary class="is-clickable has-text-weight-semibold">How to go back (4 steps)</summary>
+            <div class="content mt-3 mb-2">
+                <ol class="mt-0">
+                    <li>Check that this box says <strong>You can go back to InfluxDB 1.8 now</strong>.</li>
+                    <li>If it does not, press <strong>Copy missing readings back</strong> below, wait until it finishes, and check again.</li>
+                    <li>Set <code>ENVOY_INFLUXDBRESOURCE_<wbr>HOST</code>, <code>ENVOY_INFLUXDBRESOURCE_<wbr>PORT</code>,
+                        <code>ENVOY_INFLUXDBRESOURCE_<wbr>USER</code> and <code>ENVOY_INFLUXDBRESOURCE_<wbr>PASSWORD</code> back to what they were.
+                        Remove <code>ENVOY_INFLUXDBRESOURCE_<wbr>TOKEN</code>, <code>ENVOY_INFLUXDBRESOURCE_<wbr>ORG</code> and
+                        <code>ENVOY_INFLUXDBRESOURCE_<wbr>RETENTIONDAYS</code>.</li>
+                    <li>Restart the application.</li>
+                </ol>
+                <p>Removing the <code>ENVOY_INFLUXDBMIGRATIONSOURCE_<wbr>*</code> settings ends the option to go back.</p>
+            </div>
+        </details>
+        <p class="is-size-7 mt-1 mig-detail">If InfluxDB 2.x is broken or lost, do not wait: put the old InfluxDB 1.8 settings back and restart the application.</p>
+    </section>
+
+    <div class="buttons is-centered mb-1">
+        <button id="mig-check-button" type="button" class="button" disabled>
+            <span class="icon"><i class="fas fa-search" aria-hidden="true"></i></span><span>Check</span>
+        </button>
+        <button id="mig-start-button" type="button" class="button" disabled>
+            <span class="icon"><i class="fas fa-play" aria-hidden="true"></i></span><span>Start copy</span>
+        </button>
+        <button id="mig-repair-button" type="button" class="button" disabled>
+            <span class="icon"><i class="fas fa-wrench" aria-hidden="true"></i></span><span>Copy missing readings back</span>
+        </button>
+    </div>
+    <p class="has-text-centered is-size-7 mig-detail">Check only looks. Start copy adds your history to InfluxDB 2.x. Copy missing readings back adds to the old server what it lacks.</p>
+
+    <div id="mig-progress" class="mt-3 is-hidden">
+        <div class="is-flex is-flex-wrap-wrap is-justify-content-center is-align-items-baseline is-column-gap-4 mb-2">
+            <p class="title is-3 mb-0"><span id="mig-percent">0</span> percent</p>
+            <p id="mig-step"></p>
+        </div>
+        <progress id="mig-bar" class="progress is-primary mb-3" max="100" value="0" aria-label="Progress of the copy">0</progress>
+        <dl class="columns is-mobile is-multiline is-centered has-text-centered mb-0">
+            <div class="column is-half-mobile is-one-fifth-tablet"><dt class="is-size-7 has-text-grey">Points done</dt><dd id="mig-points" class="has-text-weight-semibold"></dd></div>
+            <div class="column is-half-mobile is-one-fifth-tablet"><dt class="is-size-7 has-text-grey">Metrics finished</dt><dd id="mig-metrics-done" class="has-text-weight-semibold"></dd></div>
+            <div class="column is-half-mobile is-one-fifth-tablet"><dt class="is-size-7 has-text-grey">Elapsed</dt><dd id="mig-elapsed" class="has-text-weight-semibold"></dd></div>
+            <div id="mig-left-box" class="column is-half-mobile is-one-fifth-tablet"><dt class="is-size-7 has-text-grey">Time left</dt><dd id="mig-left" class="has-text-weight-semibold"></dd></div>
+            <div class="column is-full-mobile is-one-fifth-tablet"><dt class="is-size-7 has-text-grey">Last progress</dt><dd id="mig-last" class="has-text-weight-semibold"></dd></div>
+            <div id="mig-current-box" class="column is-full"><dt class="is-size-7 has-text-grey">Current metric</dt><dd id="mig-current" class="has-text-weight-semibold mig-one-line"></dd></div>
+        </dl>
+        <!-- below the numbers, so that they do not move when it shows -->
+        <p id="mig-stalled" class="notification is-warning is-light px-3 py-2 mt-3 mb-0 is-hidden" role="alert">
+            <span class="icon"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i></span>
+            No progress for more than a minute. A server may be slow or not answering. You can leave this running.
+        </p>
+    </div>
+
+    <div id="mig-next" class="is-hidden">
+        <h3 class="separator my-5">Next steps</h3>
+        <div class="content">
+            <ol>
+                <li>Keep the old server and its data running until you are satisfied. The box at the top of this page says whether you can go back right now.</li>
+                <li>When you are satisfied, remove the <code>ENVOY_INFLUXDBMIGRATIONSOURCE_<wbr>*</code> settings and restart.
+                    This ends the option to go back.</li>
+            </ol>
+        </div>
+    </div>
+
+    <h3 class="separator my-5">Servers</h3>
+    <div class="columns has-text-centered">
+        <div class="column">
+            <p class="is-size-7 has-text-grey">Old server (InfluxDB 1.8)</p>
+            <p id="mig-source" class="is-size-5 has-text-weight-semibold">loading</p>
+            <p id="mig-source-info" class="is-size-7">Not checked yet</p>
+        </div>
+        <div class="column">
+            <p class="is-size-7 has-text-grey">New server (InfluxDB 2.x)</p>
+            <p id="mig-target" class="is-size-5 has-text-weight-semibold">loading</p>
+            <p id="mig-target-info" class="is-size-7">Not checked yet</p>
+        </div>
+    </div>
+
+    <div aria-live="polite">
+        <details id="mig-check" class="is-hidden">
+            <summary class="is-clickable">
+                <span class="icon"><i class="fas fa-check-circle" aria-hidden="true"></i></span>
+                <strong id="mig-check-title">Check passed</strong><span id="mig-not-copied-count" class="ml-2"></span>
+            </summary>
+            <div id="mig-not-copied" class="mt-3 is-hidden">
+                <p>These are not copied. They stay where they are:</p>
+                <ul id="mig-not-copied-list" class="is-size-7 migration-scroll"></ul>
+            </div>
+            <p id="mig-all-copied" class="mt-3 is-hidden">Nothing is left out.</p>
+        </details>
+    </div>
+
+    <div id="mig-metrics" class="is-hidden">
+        <h3 class="separator my-5">Metrics</h3>
+        <p id="mig-metrics-summary" class="has-text-centered is-size-7 mb-2"></p>
+        <div class="table-container migration-scroll" tabindex="0" role="region" aria-label="Progress of each metric">
+            <table class="table is-fullwidth is-narrow is-hoverable is-size-7">
+                <thead>
+                <tr><th scope="col">Name</th><th scope="col">State</th><th scope="col" class="has-text-right">Points</th></tr>
+                </thead>
+                <tbody id="mig-metric-rows"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+</body>
+
+</html>

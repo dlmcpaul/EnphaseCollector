@@ -156,7 +156,7 @@ public class InfluxDBConfig {
 
 			// With a token InfluxDBSetup prepares the server before the first write, as it may not be reachable yet
 			if (!config.getInfluxdbResource().isTokenSet()) {
-				database.query(new Query("CREATE DATABASE \"%1s\" WITH DURATION 365d".formatted(SOLAR_DATABASE_NAME)));
+				database.query(new Query("CREATE DATABASE \"%s\"".formatted(SOLAR_DATABASE_NAME)));
 			}
 		} catch (Exception e) {
 			log.error("InfluxDB Exception: {}", e.getMessage());
