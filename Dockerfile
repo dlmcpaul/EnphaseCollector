@@ -104,7 +104,8 @@ if [ -n "\${SOURCE_DB}" ]; then
   mv "\$SOURCE_DB" "/internal_db/solar_stats_db_backup.mv.db"
   echo "Upgrade completed"
 fi
-java -Djava.security.egd=file:/dev/./urandom -Dspring.jmx.enabled=false org.springframework.boot.loader.launch.JarLauncher --spring.config.additional-location=file:/properties/application.properties
+# exec, so that the application itself gets the stop signal and can shut down properly
+exec java -Djava.security.egd=file:/dev/./urandom -Dspring.jmx.enabled=false org.springframework.boot.loader.launch.JarLauncher --spring.config.additional-location=file:/properties/application.properties
 EOF
 
 ENV SPRING_DATASOURCE_URL=jdbc:h2:/internal_db/solar_stats_db_v2.2

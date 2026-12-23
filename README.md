@@ -124,6 +124,9 @@ Available environment variables descriptions:
 - ENVOY_INFLUXDBRESOURCE_PORT     Set to your Influx Database Port No
 - ENVOY_INFLUXDBRESOURCE_USER     Set if your Influx Database needs a user/password
 - ENVOY_INFLUXDBRESOURCE_PASSWORD Set if your Influx Database needs a user/password
+- ENVOY_INFLUXDBRESOURCE_TOKEN    Set to your API token for InfluxDB 2.x (used instead of user/password)
+- ENVOY_INFLUXDBRESOURCE_ORG      InfluxDB 2.x organisation the token belongs to.  Default hzindustries
+- ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS Days of solar history to keep, used only when a token is set and solardb is being created.  Default 0, which keeps everything
 - ENVOY_PVOUTPUTRESOURCE_SYSTEMID Set to your pvoutput systemid
 - ENVOY_PVOUTPUTRESOURCE_KEY      Set to your pvoutput key
 - ENVOY_MQQTRESOURCE_HOST         Set to your MQTT Server IP Address
@@ -186,6 +189,43 @@ docker run \
 dlmcpaul/enphasecollector
 ```
 
+## Migrating from InfluxDB 1.8 to 2.x
+The application copies your history to InfluxDB 2.x and shows the progress on a Migration tab.  While you try 2.x it keeps writing every new reading to the old 1.8 server as well, so you can go back.  Readings already on the old server are never changed or deleted, only missing ones are added.
+
+### 1. Prepare InfluxDB 2.x
+- Install InfluxDB 2.x next to the old server (a different host or port) and keep 1.8 running.
+- Create the organisation `hzindustries`, or set `ENVOY_INFLUXDBRESOURCE_ORG` to the name of yours.
+- Create an API token.  An all access token is the simplest choice.
+- InfluxDB 2.x keeps your whole history unless you set `ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS`, which is only used when `solardb` is created.  A bucket that already exists keeps its own limit, which was 365 days in earlier versions.  Raise it in InfluxDB 2.x if needed.  The copy does not start while 2.x keeps data for a shorter time than 1.8.
+
+### 2. Change the settings and restart
+The values you used for 1.8 move to the migration source, and the normal settings point to 2.x.
+
+| Setting | Value |
+|---|---|
+| `ENVOY_INFLUXDBRESOURCE_HOST`, `ENVOY_INFLUXDBRESOURCE_PORT` | InfluxDB 2.x |
+| `ENVOY_INFLUXDBRESOURCE_TOKEN` | the 2.x API token |
+| `ENVOY_INFLUXDBMIGRATIONSOURCE_HOST`, `ENVOY_INFLUXDBMIGRATIONSOURCE_PORT` | the old 1.8 server (port 8086 if not set) |
+| `ENVOY_INFLUXDBMIGRATIONSOURCE_USER`, `ENVOY_INFLUXDBMIGRATIONSOURCE_PASSWORD` | only if the old server needs them |
+
+Write down the old values first, as you need them to go back.  Keep `SPRING_PROFILES_ACTIVE=influxdb` and restart.
+
+### 3. Copy the history
+Open the Migration tab, press **Check**, then **Start copy**.  You can close the page while it runs.  A restart stops the copy safely, and **Start copy** carries on.  The page lists anything that is not copied, such as other retention policies and measurements with tags.  The application's own statistics in `collectorStats` are not copied either.
+
+### Going back
+The box at the top of the Migration tab says whether you can go back right now.
+1. Check that the Migration tab says **You can go back to InfluxDB 1.8 now**.  It compares every reading of the last 7 days and, after a start, the number of readings per day before that.  **Copy missing readings back** compares everything and adds what the old server lacks.
+2. Set `ENVOY_INFLUXDBRESOURCE_HOST`, `_PORT`, `_USER` and `_PASSWORD` back to the old values and remove `ENVOY_INFLUXDBRESOURCE_TOKEN`, `_ORG` and `_RETENTIONDAYS`.
+3. Restart.
+
+If InfluxDB 2.x is broken or lost, do steps 2 and 3 at once.  To migrate again later, repeat from step 2 of the migration; only what 2.x lacks is copied.
+
+Readings waiting for an unreachable old server are held in memory and are lost by a restart.  The page then reports that the old server is not ready, and **Copy missing readings back** fills the gap from 2.x.
+
+### Ending the migration
+Keep the old server and its data until you are satisfied.  Then remove the `ENVOY_INFLUXDBMIGRATIONSOURCE_*` settings and restart.  The application stops writing to the old server, the Migration tab disappears, and going back would lose every reading collected from then on.
+
 ## Exposing this application to the web
 While I make every effort to make this application secure I cannot make any guarantees.  The application should be hosted behind a firewall and only exposed through a reverse proxy which includes an authentication mechanism and utilises https.
 
@@ -195,6 +235,7 @@ While I make every effort to make this application secure I cannot make any guar
 - If profile set to influxdb then an 
 Influx DB is needed for storage of the statistics (Will autocreate 2 databases called 'solardb' and 'collectorStats')
 
+  InfluxDB 1.8 and 2.x are supported.  For 2.x set a token.  The application then creates the buckets 'solardb' and 'collectorStats' and maps the database 'solardb' to its bucket.  A bucket called 'solardb/autogen' (as made by `influxd upgrade`) is used if present.  A token without permission to create these still works if they have been prepared beforehand
 - If profile set to pvoutput then every 5m the stats will be uploaded to your account at https://pvoutput.org (you will need to create an account to to get the systemid and key)
 
 - You can set multiple profiles separated by a comma eg influxdb,pvoutput
@@ -213,7 +254,7 @@ You will need the following tools installed to develop and build this code.
 - Docker to support the testing
 
 There are also modules built in if you want to store the data somewhere other than the internal database.  To use them you will need an installation or authentication for the specific system:
-- InfluxDB 1.8
+- InfluxDB 1.8 or 2.x
 - PvOutput system id and key
 - Prometheus
 - Mqtt Server

@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.validation.BindingResult;
@@ -56,6 +57,8 @@ public class TemplateController {
 	private final SummaryService summaryService;
 	private final ElectricityRateService electricityRateService;
 	private final TimelineService timelineService;
+	// Present only when the migration from InfluxDB 1.8 is configured
+	private final ObjectProvider<InfluxMigrationController> migration;
 
 	private String getFormattedLastDayOfCommunication(LocalDateTime lastCommunication) {
 		if (lastCommunication.toLocalDate().isEqual(LocalDate.now())) {
@@ -179,6 +182,7 @@ public class TemplateController {
 	// Generate main page from template
 	@GetMapping("/")
 	public String home(Model model, HttpServletRequest request) {
+		model.addAttribute("influxMigration", migration.getIfAvailable() != null);
 		try {
 			Event lastEvent = localDBService.getLastEvent();
 			model.addAttribute("consumption", lastEvent.getConsumption().intValue());
