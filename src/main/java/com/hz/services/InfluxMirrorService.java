@@ -60,6 +60,9 @@ public class InfluxMirrorService implements DisposableBean {
 	private String lastError;
 	private long lastLog = System.nanoTime() - LOG_INTERVAL_NANOS;
 	private boolean closed;
+	// Used by the sending thread only
+	private Duration backoff;
+	private int alone;   // readings still to be sent one at a time, after their batch was refused
 
 	@Autowired
 	public InfluxMirrorService(EnphaseCollectorProperties properties) {
@@ -72,6 +75,7 @@ public class InfluxMirrorService implements DisposableBean {
 		// 25 hours of readings, and never less than at the default interval of 15 seconds
 		this.capacity = settings.getQueueCapacity() > 0 ? settings.getQueueCapacity()
 				: (int) Math.max(6000, Duration.ofHours(25).toMillis() / Math.max(1, properties.getRefreshSeconds()));
+		this.backoff = settings.getRetryBackoff();
 		// Not a virtual thread, as those can be held up by others that wait inside a lock
 		this.sender = Thread.ofPlatform().daemon().name("influx-mirror").start(this::send);
 	}
@@ -163,40 +167,40 @@ public class InfluxMirrorService implements DisposableBean {
 	}
 
 	private void send() {
-		Duration backoff = settings.getRetryBackoff();
-		int alone = 0;   // readings still to be sent one at a time, after their batch was refused
 		try {
-			while (true) {
-				List<Reading> batch = nextBatch(alone > 0 ? 1 : READINGS_PER_WRITE);
-				if (batch.isEmpty()) {
-					return;
-				}
-				try {
-					source.write(batch.stream().map(Reading::lines).collect(Collectors.joining("\n")));
-					remove(batch);
-					alone = Math.max(0, alone - batch.size());
-					backoff = settings.getRetryBackoff();
-				} catch (Exception e) {
-					boolean refused = e instanceof InfluxHttpClient.InfluxException failure && failure.status == 400;
-					if (refused && batch.size() > 1) {
-						// Find the readings that are refused, so that only those are lost
-						alone = batch.size();
-						continue;
-					}
-					failed(batch, e, refused);
-					if (refused) {
-						alone = Math.max(0, alone - 1);
-						continue;
-					}
-					Thread.sleep(backoff);
-					backoff = backoff.multipliedBy(2);
-					if (backoff.compareTo(settings.getMirrorMaxBackoff()) > 0) {
-						backoff = settings.getMirrorMaxBackoff();
-					}
-				}
+			List<Reading> batch = nextBatch(READINGS_PER_WRITE);
+			while (!batch.isEmpty()) {
+				send(batch);
+				batch = nextBatch(alone > 0 ? 1 : READINGS_PER_WRITE);
 			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
+		}
+	}
+
+	private void send(List<Reading> batch) throws InterruptedException {
+		try {
+			source.write(batch.stream().map(Reading::lines).collect(Collectors.joining("\n")));
+			remove(batch);
+			alone = Math.max(0, alone - batch.size());
+			backoff = settings.getRetryBackoff();
+		} catch (Exception e) {
+			boolean refused = e instanceof InfluxHttpClient.InfluxException failure && failure.status == 400;
+			if (refused && batch.size() > 1) {
+				// Find the readings that are refused, so that only those are lost
+				alone = batch.size();
+				return;
+			}
+			failed(batch, e, refused);
+			if (refused) {
+				alone = Math.max(0, alone - 1);
+				return;
+			}
+			Thread.sleep(backoff);
+			backoff = backoff.multipliedBy(2);
+			if (backoff.compareTo(settings.getMirrorMaxBackoff()) > 0) {
+				backoff = settings.getMirrorMaxBackoff();
+			}
 		}
 	}
 

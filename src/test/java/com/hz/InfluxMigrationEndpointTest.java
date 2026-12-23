@@ -5,6 +5,7 @@ import com.hz.configuration.TestEnphaseSystemInfoConfig;
 import com.hz.controllers.InfluxMigrationController;
 import com.hz.metrics.Metric;
 import com.hz.models.events.MetricCollectionEvent;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,11 +94,7 @@ class InfluxMigrationEndpointTest {
 		}
 	}
 
-	private static void await(BooleanSupplier condition, Duration limit) throws InterruptedException {
-		long deadline = System.nanoTime() + limit.toNanos();
-		while (!condition.getAsBoolean()) {
-			assertThat(System.nanoTime()).as("timed out").isLessThan(deadline);
-			Thread.sleep(50);
-		}
+	private static void await(BooleanSupplier condition, Duration limit) {
+		Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(50)).atMost(limit).until(condition::getAsBoolean);
 	}
 }

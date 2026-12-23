@@ -28,7 +28,8 @@ class InfluxHttpClient {
 
 	static final String DATABASE = "solardb";
 	static final String RETENTION_POLICY = "autogen";
-	static final String TARGET = "InfluxDB 2.x";   // how error messages name the 2.x server
+	static final String VALUES = "values";         // the rows of a series in an answer
+	static final String TARGET_LABEL = "InfluxDB 2.x";   // how error messages name the 2.x server
 	private static final int ERROR_LENGTH = 500;
 	private static final int DEFAULT_PORT = 8086;
 
@@ -55,14 +56,15 @@ class InfluxHttpClient {
 	// The old 1.8 server
 	static InfluxHttpClient source(EnphaseCollectorProperties properties, InfluxMigrationSettings settings, Duration timeout) {
 		EnphaseCollectorProperties.ProtectedHTTPResource source = properties.getInfluxdbMigrationSource();
-		String authorization = source.isUserEmpty() ? null : Credentials.basic(source.getUser(), source.isPasswordEmpty() ? "" : source.getPassword());
+		String password = source.isPasswordEmpty() ? "" : source.getPassword();
+		String authorization = source.isUserEmpty() ? null : Credentials.basic(source.getUser(), password);
 		return new InfluxHttpClient("Old server", "http://" + source.getHost() + ":" + sourcePort(source), authorization, source.getPassword(), settings.getConnectTimeout(), timeout);
 	}
 
 	// The 2.x server
 	static InfluxHttpClient target(EnphaseCollectorProperties properties, InfluxMigrationSettings settings, Duration timeout) {
 		EnphaseCollectorProperties.InfluxResource target = properties.getInfluxdbResource();
-		return new InfluxHttpClient(TARGET, target.getUrl(), "Token " + target.getToken(), target.getToken(), settings.getConnectTimeout(), timeout);
+		return new InfluxHttpClient(TARGET_LABEL, target.getUrl(), "Token " + target.getToken(), target.getToken(), settings.getConnectTimeout(), timeout);
 	}
 
 	static int sourcePort(EnphaseCollectorProperties.ProtectedHTTPResource source) {
@@ -117,7 +119,7 @@ class InfluxHttpClient {
 
 	// How long solardb keeps data, zero meaning forever, or null without the retention policy
 	Duration retention() throws IOException {
-		for (JsonNode row : query("SHOW RETENTION POLICIES ON " + identifier(DATABASE)).path(0).path("values")) {
+		for (JsonNode row : query("SHOW RETENTION POLICIES ON " + identifier(DATABASE)).path(0).path(VALUES)) {
 			if (RETENTION_POLICY.equals(row.path(0).asText())) {
 				return Duration.parse("PT" + row.path(1).asText());
 			}
@@ -131,13 +133,13 @@ class InfluxHttpClient {
 		query("SHOW TAG KEYS").forEach(series -> tagged.add(series.path("name").asText()));
 		Set<String> floatsOnly = new HashSet<>();
 		query("SHOW FIELD KEYS").forEach(series -> {
-			JsonNode fields = series.path("values");
+			JsonNode fields = series.path(VALUES);
 			if (fields.size() == 1 && "value".equals(fields.path(0).path(0).asText()) && "float".equals(fields.path(0).path(1).asText())) {
 				floatsOnly.add(series.path("name").asText());
 			}
 		});
 		Map<String, String> result = new LinkedHashMap<>();
-		for (JsonNode row : query("SHOW MEASUREMENTS").path(0).path("values")) {
+		for (JsonNode row : query("SHOW MEASUREMENTS").path(0).path(VALUES)) {
 			String name = row.path(0).asText();
 			String reason = "";
 			if (name.chars().anyMatch(Character::isISOControl)) {

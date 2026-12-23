@@ -1,8 +1,11 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org" lang="en">
+<head>
+    <title>Database Migration</title>
+</head>
 
 <body>
-<div th:fragment="migration" id="migration-data" class="is-hidden pb-6 migration-text" role="main">
+<main th:fragment="migration" id="migration-data" class="is-hidden pb-6 migration-text">
     <h2 class="title has-text-centered has-text-weight-semibold mb-1">Database Migration</h2>
     <p class="subtitle is-6 has-text-centered mt-0 mb-2">From InfluxDB 1.8 to 2.x</p>
 
@@ -135,16 +138,16 @@
     <div id="mig-metrics" class="is-hidden">
         <h3 class="separator my-5">Metrics</h3>
         <p id="mig-metrics-summary" class="has-text-centered is-size-7 mb-2"></p>
-        <div class="table-container migration-scroll" tabindex="0" role="region" aria-label="Progress of each metric">
+        <section id="mig-metric-scroll" class="table-container migration-scroll" aria-label="Progress of each metric">
             <table class="table is-fullwidth is-narrow is-hoverable is-size-7">
                 <thead>
                 <tr><th scope="col">Name</th><th scope="col">State</th><th scope="col" class="has-text-right">Points</th></tr>
                 </thead>
                 <tbody id="mig-metric-rows"></tbody>
             </table>
-        </div>
+        </section>
     </div>
-</div>
+</main>
 </body>
 
 </html>

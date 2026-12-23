@@ -9,7 +9,6 @@ import org.openqa.selenium.Dimension;
 import org.openqa.selenium.chrome.ChromeOptions;
 import org.openqa.selenium.logging.LogEntry;
 import org.openqa.selenium.logging.LogType;
-import org.openqa.selenium.remote.Augmenter;
 import org.openqa.selenium.remote.RemoteWebDriver;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -95,13 +94,25 @@ class InfluxMigrationBrowserTest {
 	}
 
 	@Test
-	void migrationTab() throws IOException {
+	void migrationTab() {
 		ChromeOptions options = new ChromeOptions().addArguments("--headless=new");
 		options.setCapability("goog:loggingPrefs", Map.of("browser", "ALL"));
-		RemoteWebDriver driver = browser(options);
+		browser(options);
 		driver.manage().window().setSize(new Dimension(1200, 2600));
 		open("http://host.testcontainers.internal:%d/solar".formatted(appPort));
 
+		checkAndCopy();
+		reload();
+		statusRequestFails();
+		stalledRunAndServerBehind();
+
+		driver.manage().window().setSize(new Dimension(375, 2600));
+		assertThat((Long) executeJavaScript("return window.innerWidth;")).isEqualTo(375L);
+		assertFits("done");
+		assertConsole();
+	}
+
+	private void checkAndCopy() {
 		$("#migration-event").click();
 		$("#mig-source").shouldHave(text("127.0.0.1:"), LONG);
 		$("#mig-check-button").shouldBe(enabled);
@@ -120,15 +131,19 @@ class InfluxMigrationBrowserTest {
 		$("#mig-rollback-title").shouldHave(exactText("You can go back to InfluxDB 1.8 now"));
 		assertPrimary();
 		assertMarkupIsText();
+	}
 
+	private void reload() {
 		refresh();
 		$("#migration-event").click();
 		$("#mig-step").shouldHave(exactText("Finished copying to InfluxDB 2.x"), LONG);
 		$("#mig-points").shouldHave(text("432 of"));
 		$$("#mig-metric-rows tr").shouldHave(size(3));
 		assertMarkupIsText();
+	}
 
-		// a failing status request is shown, takes back READY and recovers by itself
+	// It is shown, takes back READY and recovers by itself
+	private void statusRequestFails() {
 		executeJavaScript("window.realFetch = window.fetch; window.fetch = () => Promise.reject(new Error('down'));");
 		$("#migration-event").click();
 		$("#mig-offline").shouldHave(text("Cannot reach the application"), LONG);
@@ -138,8 +153,10 @@ class InfluxMigrationBrowserTest {
 		executeJavaScript("window.fetch = window.realFetch;");
 		$("#mig-offline").shouldBe(hidden, LONG);
 		$("#mig-rollback").shouldHave(attribute("data-status", "READY"), LONG);
+	}
 
-		// a stalled run and a server that is behind, made up from the real status
+	// Made up from the real status
+	private void stalledRunAndServerBehind() {
 		executeJavaScript("""
 				window.fetch = async (url, options) => {
 				    const status = await (await window.realFetch(url, options)).json();
@@ -158,11 +175,9 @@ class InfluxMigrationBrowserTest {
 		executeJavaScript("window.fetch = window.realFetch;");
 		$("#mig-stalled").shouldBe(hidden, LONG);
 		$("#mig-start-button").shouldBe(enabled);
+	}
 
-		driver.manage().window().setSize(new Dimension(375, 2600));
-		assertThat((Long) executeJavaScript("return window.innerWidth;")).isEqualTo(375L);
-		assertFits("done");
-
+	private void assertConsole() {
 		// proves that the console is captured before relying on it
 		executeJavaScript("console.log('end of migration test');");
 		List<String> console = driver.manage().logs().get(LogType.BROWSER).getAll().stream()
@@ -176,7 +191,7 @@ class InfluxMigrationBrowserTest {
 	// Every state of the page, from made-up answers of the server
 	@Test
 	void everyState() throws IOException {
-		RemoteWebDriver driver = browser(new ChromeOptions().addArguments("--headless=new"));
+		browser(new ChromeOptions().addArguments("--headless=new"));
 		driver.manage().window().setSize(new Dimension(1280, 800));
 		open("http://host.testcontainers.internal:%d/solar".formatted(appPort));
 		$("#migration-event").click();
@@ -349,11 +364,10 @@ class InfluxMigrationBrowserTest {
 		return result;
 	}
 
-	private RemoteWebDriver browser(ChromeOptions options) {
+	private void browser(ChromeOptions options) {
 		org.testcontainers.Testcontainers.exposeHostPorts(appPort);
 		driver = new RemoteWebDriver(chrome.getSeleniumAddress(), options, false);
 		WebDriverRunner.setWebDriver(driver);
-		return driver;
 	}
 
 	// The browser container runs one session at a time

@@ -13,6 +13,7 @@ import com.hz.services.InfluxMirrorService;
 import com.hz.services.InfluxRollbackService;
 import com.hz.services.InfluxRollbackService.Readiness;
 import com.hz.services.InfluxService;
+import org.awaitility.Awaitility;
 import org.influxdb.InfluxDB;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -68,7 +68,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void b1b2b8CopiesEverythingOnceAndLeavesTheSourceAlone(String version) throws Exception {
+	void b1b2b8CopiesEverythingOnceAndLeavesTheSourceAlone(String version) {
 		Rig rig = new Rig(version);
 		int seeded = seed();
 		var before = InfluxServers.points(InfluxServers.v18());
@@ -92,7 +92,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void b3b14TargetStoppingMidCopyFailsAndStartResumes(String version, CapturedOutput output) throws Exception {
+	void b3b14TargetStoppingMidCopyFailsAndStartResumes(String version, CapturedOutput output) {
 		Rig rig = new Rig(version);
 		int seeded = seed();
 		AtomicInteger writes = new AtomicInteger();
@@ -120,7 +120,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void b4EqualCountsDoNotSkipAWindow() throws Exception {
+	void b4EqualCountsDoNotSkipAWindow() {
 		Rig rig = new Rig(V207);
 		long start = hourStart() - 5 * HOUR;
 		InfluxServers.write18(line(PRODUCTION, "1.5", start), line(PRODUCTION, "2.5", start + 1000), line(PRODUCTION, "3.5", start + 2000));
@@ -137,7 +137,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void b5ShorterTargetRetentionBlocksStart(String version) throws Exception {
+	void b5ShorterTargetRetentionBlocksStart(String version) {
 		Rig rig = new Rig(version);
 		seed();
 		InfluxServers.createTargetBucket(version, "short-lived", Duration.ofDays(30).toSeconds());
@@ -154,7 +154,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void b6OddNamesAreCopiedAndTheRestIsListed(String version) throws Exception {
+	void b6OddNamesAreCopiedAndTheRestIsListed(String version) {
 		Rig rig = new Rig(version);
 		long time = hourStart() - HOUR;
 		// line protocol of: a b,c"d'e\f, g\h and a name with a backslash before a comma, which 1.8 itself cannot query
@@ -163,7 +163,7 @@ class InfluxMigrationTest {
 		InfluxServers.command("CREATE RETENTION POLICY extra ON solardb DURATION INF REPLICATION 1");
 		InfluxServers.write(InfluxServers.v18(), "extra", line("elsewhere", "1", time));
 		var source = InfluxServers.points(InfluxServers.v18());
-		assertThat(source.keySet()).contains("a b,c\"d'e\\f", "g\\h");
+		assertThat(source).containsKeys("a b,c\"d'e\\f", "g\\h");
 
 		rig.migrate();
 
@@ -178,7 +178,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@EnumSource(Moment.class)
-	void b10RollbackLosesNothing(Moment moment) throws Exception {
+	void b10RollbackLosesNothing(Moment moment) {
 		Rig rig = new Rig(V207);
 		seed();
 		var history = InfluxServers.points(InfluxServers.v18()).get(PRODUCTION);
@@ -212,11 +212,11 @@ class InfluxMigrationTest {
 		published.putAll(rig.oldApp().collect(14));
 
 		await(() -> InfluxServers.points(InfluxServers.v18()).get(PRODUCTION).size() == published.size());
-		assertThat(InfluxServers.points(InfluxServers.v18()).get(PRODUCTION)).isEqualTo(published);
+		assertThat(InfluxServers.points(InfluxServers.v18())).containsEntry(PRODUCTION, published);
 	}
 
 	@Test
-	void b11BlackholedOldServerDelaysNothingAndTheQueueDrains() throws Exception {
+	void b11BlackholedOldServerDelaysNothingAndTheQueueDrains() {
 		Rig rig = new Rig(V207);
 		App app = rig.newApp();
 		app.collect(1);
@@ -243,7 +243,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void b11FullQueueDropsTheOldestAndRecordsTheGap() throws Exception {
+	void b11FullQueueDropsTheOldestAndRecordsTheGap() {
 		Rig rig = new Rig(V207, 2);
 		App app = rig.newApp();
 		app.collect(1);
@@ -265,7 +265,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void b12LostReadingsAreFoundAndRepairedWithoutChangingAny(String version) throws Exception {
+	void b12LostReadingsAreFoundAndRepairedWithoutChangingAny(String version) {
 		Rig rig = new Rig(version);
 		seed();
 		rig.migrate();
@@ -302,7 +302,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void b13MigratingAgainAfterARollbackCompletesTheTarget() throws Exception {
+	void b13MigratingAgainAfterARollbackCompletesTheTarget() {
 		Rig rig = new Rig(V210);
 		seed();
 		rig.migrate();
@@ -317,7 +317,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void b14ReadingsArrivingDuringTheRunDoNotMoveTheGoal() throws Exception {
+	void b14ReadingsArrivingDuringTheRunDoNotMoveTheGoal() {
 		Rig rig = new Rig(V207);
 		int seeded = seed();
 		List<InfluxMigrationService.Run> seen = new ArrayList<>();
@@ -339,7 +339,7 @@ class InfluxMigrationTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void readingsAheadOfTheServerClockAreCopiedMirroredAndReady(String version) throws Exception {
+	void readingsAheadOfTheServerClockAreCopiedMirroredAndReady(String version) {
 		Rig rig = new Rig(version);
 		seed();
 		Duration ahead = Duration.ofSeconds(60);
@@ -368,7 +368,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void aHoleOlderThanSevenDaysIsFoundAfterARestart() throws Exception {
+	void aHoleOlderThanSevenDaysIsFoundAfterARestart() {
 		Rig rig = new Rig(V210);
 		assertThat(rig.setup.ensureReady()).isTrue();
 		long old = System.currentTimeMillis() - 30 * DAY;
@@ -388,7 +388,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void anIncompleteRangeStaysComparedUntilItIsComplete() throws Exception {
+	void anIncompleteRangeStaysComparedUntilItIsComplete() {
 		Rig rig = new Rig(V207);
 		assertThat(rig.setup.ensureReady()).isTrue();
 		long now = System.currentTimeMillis() - 60_000;
@@ -410,7 +410,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void equalHourlyCountsWithOtherTimestampsAreNotReady() throws Exception {
+	void equalHourlyCountsWithOtherTimestampsAreNotReady() {
 		Rig rig = new Rig(V207);
 		assertThat(rig.setup.ensureReady()).isTrue();
 		long hour = hourStart() - 10 * HOUR;
@@ -426,7 +426,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void verifiedHoursAreComparedAgainWhenRecentOrChanged() throws Exception {
+	void verifiedHoursAreComparedAgainWhenRecentOrChanged() {
 		Rig rig = new Rig(V207);
 		assertThat(rig.setup.ensureReady()).isTrue();
 		long recent = System.currentTimeMillis() - 60_000;
@@ -447,7 +447,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void readingsDatedDaysAheadAreNotReadyBecauseOfTheClock() throws Exception {
+	void readingsDatedDaysAheadAreNotReadyBecauseOfTheClock() {
 		Rig rig = new Rig(V207);
 		assertThat(rig.setup.ensureReady()).isTrue();
 		long now = System.currentTimeMillis() - 60_000;
@@ -465,7 +465,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void dataOfOtherToolsDoesNotKeepItNotReady() throws Exception {
+	void dataOfOtherToolsDoesNotKeepItNotReady() {
 		Rig rig = new Rig(V210);
 		long time = System.currentTimeMillis() - 60_000;
 		InfluxServers.write18(line(PRODUCTION, "1.5", time));
@@ -486,7 +486,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void anOldAnswerIsNotShownAsReady() throws Exception {
+	void anOldAnswerIsNotShownAsReady() {
 		Rig rig = new Rig(V207);
 		long time = System.currentTimeMillis() - 60_000;
 		InfluxServers.write18(line(PRODUCTION, "1.5", time));
@@ -500,7 +500,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void percentAndTimeLeftCountTheVerification() throws Exception {
+	void percentAndTimeLeftCountTheVerification() {
 		Rig rig = new Rig(V207);
 		long end = hourStart() - HOUR;
 		List<String> lines = new ArrayList<>();
@@ -547,7 +547,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void aRefusedReadingDoesNotTakeItsBatchWithIt() throws Exception {
+	void aRefusedReadingDoesNotTakeItsBatchWithIt() {
 		Rig rig = new Rig(V207);
 		long start = System.currentTimeMillis() - 60_000;
 		InfluxServers.write18("bad value=\"text\" " + start);
@@ -578,7 +578,7 @@ class InfluxMigrationTest {
 	}
 
 	@Test
-	void stoppingSendsTheQueuedReadingFirst() throws Exception {
+	void stoppingSendsTheQueuedReadingFirst() {
 		Rig rig = new Rig(V207);
 		rig.sourceProxy.beforeWrite(() -> sleep(200));
 		rig.mirror.metricListener(reading());
@@ -629,19 +629,11 @@ class InfluxMigrationTest {
 	}
 
 	private static void sleep(long millis) {
-		try {
-			Thread.sleep(millis);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
+		Awaitility.await().pollDelay(Duration.ofMillis(millis)).until(() -> true);
 	}
 
 	private static void await(BooleanSupplier condition) {
-		long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-		while (!condition.getAsBoolean()) {
-			assertThat(System.nanoTime()).as("timed out").isLessThan(deadline);
-			sleep(20);
-		}
+		Awaitility.await().pollInSameThread().pollInterval(Duration.ofMillis(20)).atMost(Duration.ofSeconds(15)).until(condition::getAsBoolean);
 	}
 
 	// The application's own InfluxDB output, on whichever server its settings point to
@@ -741,7 +733,7 @@ class InfluxMigrationTest {
 			return InfluxServers.points(InfluxServers.v2(version));
 		}
 
-		void migrate() throws IOException {
+		void migrate() {
 			assertThat(migration.start()).isTrue();
 			awaitEnd();
 			assertThat(migration.run().state()).as(migration.run().error()).isEqualTo(State.DONE);

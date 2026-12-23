@@ -25,6 +25,7 @@ import java.util.Objects;
 import static com.hz.configuration.Profiles.INFLUXDB;
 import static com.hz.services.InfluxHttpClient.DATABASE;
 import static com.hz.services.InfluxHttpClient.RETENTION_POLICY;
+import static com.hz.services.InfluxHttpClient.VALUES;
 import static com.hz.services.InfluxHttpClient.from;
 import static com.hz.services.InfluxHttpClient.identifier;
 
@@ -151,7 +152,10 @@ public class InfluxMigrationService implements DisposableBean {
 		// Copying and verifying each count for half of the work, and only a finished run is at 100
 		long work = 2 * total;
 		long workDone = done + items.stream().mapToLong(i -> i.verified).sum();
-		int percent = state == State.DONE ? 100 : total == 0 ? 0 : (int) Math.min(99, workDone * 100 / work);
+		int percent = total == 0 ? 0 : (int) Math.min(99, workDone * 100 / work);
+		if (state == State.DONE) {
+			percent = 100;
+		}
 		Instant end = finishedAt != null ? finishedAt : settings.getClock().instant();
 		long elapsed = startedAt == null ? 0 : Duration.between(startedAt, end).toSeconds();
 		Long left = null;
@@ -226,53 +230,23 @@ public class InfluxMigrationService implements DisposableBean {
 		List<String> problems = new ArrayList<>();
 		List<NotCopied> notCopied = new ArrayList<>();
 		String sourceVersion = retry(source::serverVersion);
-		if (!sourceVersion.startsWith("1.")) {
-			problems.add("The old server must be InfluxDB 1.x, but it reports version '%s'. Check envoy.influxdbMigrationSource.".formatted(sourceVersion));
-		}
 		String targetVersion = retry(target::serverVersion);
-		if (targetVersion.startsWith("1.")) {
-			problems.add("The new server must be InfluxDB 2.x, but it reports version '%s'. Check envoy.influxdbResource.".formatted(targetVersion));
-		}
-		if (sameServer()) {
-			problems.add("The old server and InfluxDB 2.x are the same server.");
-		}
-		if (problems.isEmpty() && !hasDatabase(source)) {
-			problems.add("The old server has no database %s. This is the wrong server, or the user may not read it.".formatted(DATABASE));
-		}
+		checkServers(sourceVersion, targetVersion, problems);
+
 		Duration sourceRetention = null;
 		Duration targetRetention = null;
-		List<String> measurements = List.of();
 		if (problems.isEmpty()) {
 			influxDBSetup.ensureReady();
 			sourceRetention = retry(source::retention);
-			if (sourceRetention == null) {
-				problems.add("The old server has no retention policy %s in database %s.".formatted(RETENTION_POLICY, DATABASE));
-			}
 			JsonNode bucket = targetBucket();
-			if (bucket == null) {
-				problems.add("InfluxDB 2.x has no DBRP mapping %s/%s to a bucket. Check the organisation and token, then see the log."
-						.formatted(DATABASE, RETENTION_POLICY));
-			} else {
+			if (bucket != null) {
 				targetRetention = Duration.ofSeconds(bucket.path("retentionRules").path(0).path("everySeconds").asLong(0));
-				if (requested == Direction.COPY && sourceRetention != null && shorter(targetRetention, sourceRetention)) {
-					problems.add(("InfluxDB 2.x keeps data for %d days but the old server keeps it %s. Raise the retention of bucket '%s' in InfluxDB 2.x "
-							+ "(Load Data, Buckets, Settings, or 'influx bucket update --id %s --retention %s'), then check again.")
-							.formatted(targetRetention.toDays(), sourceRetention.isZero() ? "forever" : "for " + sourceRetention.toDays() + " days",
-									bucket.path("name").asText(), bucket.path("id").asText(), sourceRetention.toSeconds() + "s"));
-				}
 			}
+			checkRetention(requested, sourceRetention, bucket, targetRetention, problems);
 		}
+		List<String> measurements = List.of();
 		if (problems.isEmpty()) {
-			InfluxHttpClient origin = requested == Direction.COPY ? source : target;
-			measurements = new ArrayList<>();
-			for (String name : measurements(origin, notCopied)) {
-				// InfluxDB lists some names with backslashes that it cannot query itself
-				if (edge(origin, name, "ASC") == null) {
-					notCopied.add(new NotCopied(name, "no readable data in retention policy " + RETENTION_POLICY));
-				} else {
-					measurements.add(name);
-				}
-			}
+			measurements = readableMeasurements(requested == Direction.COPY ? source : target, notCopied);
 			otherRetentionPolicies(notCopied);
 		}
 		Check result = new Check(problems.isEmpty(), List.copyOf(problems), List.copyOf(notCopied), sourceVersion, targetVersion,
@@ -285,6 +259,49 @@ public class InfluxMigrationService implements DisposableBean {
 			return null;
 		}
 		return new Plan(measurements, requested == Direction.COPY ? targetRetention : sourceRetention);
+	}
+
+	private void checkServers(String sourceVersion, String targetVersion, List<String> problems) throws IOException, InterruptedException {
+		if (!sourceVersion.startsWith("1.")) {
+			problems.add("The old server must be InfluxDB 1.x, but it reports version '%s'. Check envoy.influxdbMigrationSource.".formatted(sourceVersion));
+		}
+		if (targetVersion.startsWith("1.")) {
+			problems.add("The new server must be InfluxDB 2.x, but it reports version '%s'. Check envoy.influxdbResource.".formatted(targetVersion));
+		}
+		if (sameServer()) {
+			problems.add("The old server and InfluxDB 2.x are the same server.");
+		}
+		if (problems.isEmpty() && !hasDatabase(source)) {
+			problems.add("The old server has no database %s. This is the wrong server, or the user may not read it.".formatted(DATABASE));
+		}
+	}
+
+	private void checkRetention(Direction requested, Duration sourceRetention, JsonNode bucket, Duration targetRetention, List<String> problems) {
+		if (sourceRetention == null) {
+			problems.add("The old server has no retention policy %s in database %s.".formatted(RETENTION_POLICY, DATABASE));
+		}
+		if (bucket == null) {
+			problems.add("InfluxDB 2.x has no DBRP mapping %s/%s to a bucket. Check the organisation and token, then see the log."
+					.formatted(DATABASE, RETENTION_POLICY));
+		} else if (requested == Direction.COPY && sourceRetention != null && shorter(targetRetention, sourceRetention)) {
+			problems.add(("InfluxDB 2.x keeps data for %d days but the old server keeps it %s. Raise the retention of bucket '%s' in InfluxDB 2.x "
+					+ "(Load Data, Buckets, Settings, or 'influx bucket update --id %s --retention %s'), then check again.")
+					.formatted(targetRetention.toDays(), sourceRetention.isZero() ? "forever" : "for " + sourceRetention.toDays() + " days",
+							bucket.path("name").asText(), bucket.path("id").asText(), sourceRetention.toSeconds() + "s"));
+		}
+	}
+
+	private List<String> readableMeasurements(InfluxHttpClient origin, List<NotCopied> notCopied) throws IOException, InterruptedException {
+		List<String> result = new ArrayList<>();
+		for (String name : measurements(origin, notCopied)) {
+			// InfluxDB lists some names with backslashes that it cannot query itself
+			if (edge(origin, name, "ASC") == null) {
+				notCopied.add(new NotCopied(name, "no readable data in retention policy " + RETENTION_POLICY));
+			} else {
+				result.add(name);
+			}
+		}
+		return result;
 	}
 
 	private boolean sameServer() {
@@ -303,7 +320,7 @@ public class InfluxMigrationService implements DisposableBean {
 	}
 
 	private boolean hasDatabase(InfluxHttpClient server) throws IOException, InterruptedException {
-		for (JsonNode row : retry(() -> server.query("SHOW DATABASES")).path(0).path("values")) {
+		for (JsonNode row : retry(() -> server.query("SHOW DATABASES")).path(0).path(VALUES)) {
 			if (DATABASE.equals(row.path(0).asText())) {
 				return true;
 			}
@@ -351,7 +368,7 @@ public class InfluxMigrationService implements DisposableBean {
 	}
 
 	private void otherRetentionPolicies(List<NotCopied> notCopied) throws IOException, InterruptedException {
-		for (JsonNode row : retry(() -> source.query("SHOW RETENTION POLICIES ON " + identifier(DATABASE))).path(0).path("values")) {
+		for (JsonNode row : retry(() -> source.query("SHOW RETENTION POLICIES ON " + identifier(DATABASE))).path(0).path(VALUES)) {
 			String policy = row.path(0).asText();
 			if (!RETENTION_POLICY.equals(policy) && !retry(() -> source.query("SELECT count(*) FROM " + identifier(policy) + "./.*/" + ALL_TIME)).isEmpty()) {
 				notCopied.add(new NotCopied(policy, "retention policy other than " + RETENTION_POLICY));
@@ -363,19 +380,7 @@ public class InfluxMigrationService implements DisposableBean {
 		InfluxHttpClient origin = requested == Direction.COPY ? source : target;
 		InfluxHttpClient destination = requested == Direction.COPY ? target : source;
 
-		// Bounds and totals are fixed now, so that readings arriving during the run cannot move the goal
-		List<Item> frozen = new ArrayList<>();
-		for (String name : plan.measurements()) {
-			Item item = new Item(name);
-			Long first = edge(origin, name, "ASC");
-			Long last = edge(origin, name, "DESC");
-			if (first != null && last != null) {
-				item.first = first;
-				item.last = last;
-				item.total = retry(() -> count(origin, name, item.first, item.last));
-				frozen.add(item);
-			}
-		}
+		List<Item> frozen = freeze(origin, plan);
 		synchronized (this) {
 			items = frozen;
 			state = State.RUNNING;
@@ -406,14 +411,7 @@ public class InfluxMigrationService implements DisposableBean {
 				item.done = item.total;
 			}
 			for (long start = item.first; start <= item.last; start += WINDOW_MILLIS) {
-				long points = verifyWindow(requested, origin, destination, plan, item, start);
-				if (points < 0) {
-					copyWindow(requested, origin, destination, plan, item, start);
-					points = verifyWindow(requested, origin, destination, plan, item, start);
-					if (points < 0) {
-						throw new IOException("Verification of %s failed for the day starting %s".formatted(item.name, Instant.ofEpochMilli(start)));
-					}
-				}
+				long points = verifyOrCopyAgain(requested, origin, destination, plan, item, start);
 				synchronized (this) {
 					item.verified += Math.min(points, item.total - item.verified);
 					lastProgressAt = settings.getClock().instant();
@@ -432,6 +430,36 @@ public class InfluxMigrationService implements DisposableBean {
 		rollback.invalidate();
 		finish(State.DONE, null);
 		log.info("InfluxDB {} finished: {} points verified, {} written", requested, total, run().pointsWritten());
+	}
+
+	// Bounds and totals are fixed at the start, so that readings arriving during the run cannot move the goal
+	private List<Item> freeze(InfluxHttpClient origin, Plan plan) throws IOException, InterruptedException {
+		List<Item> frozen = new ArrayList<>();
+		for (String name : plan.measurements()) {
+			Item item = new Item(name);
+			Long first = edge(origin, name, "ASC");
+			Long last = edge(origin, name, "DESC");
+			if (first != null && last != null) {
+				item.first = first;
+				item.last = last;
+				item.total = retry(() -> count(origin, name, item.first, item.last));
+				frozen.add(item);
+			}
+		}
+		return frozen;
+	}
+
+	private long verifyOrCopyAgain(Direction requested, InfluxHttpClient origin, InfluxHttpClient destination, Plan plan, Item item, long start)
+			throws IOException, InterruptedException {
+		long points = verifyWindow(requested, origin, destination, plan, item, start);
+		if (points < 0) {
+			copyWindow(requested, origin, destination, plan, item, start);
+			points = verifyWindow(requested, origin, destination, plan, item, start);
+		}
+		if (points < 0) {
+			throw new IOException("Verification of %s failed for the day starting %s".formatted(item.name, Instant.ofEpochMilli(start)));
+		}
+		return points;
 	}
 
 	// Logs every 10 percent, and returns the last tenth logged
@@ -500,7 +528,7 @@ public class InfluxMigrationService implements DisposableBean {
 
 	private Long edge(InfluxHttpClient server, String name, String order) throws IOException, InterruptedException {
 		JsonNode row = retry(() -> server.query("SELECT \"value\" FROM " + from(name) + " ORDER BY time " + order + " LIMIT 1"))
-				.path(0).path("values").path(0);
+				.path(0).path(VALUES).path(0);
 		return row.isMissingNode() ? null : row.path(0).asLong();
 	}
 
@@ -509,7 +537,7 @@ public class InfluxMigrationService implements DisposableBean {
 	}
 
 	private long count(InfluxHttpClient server, String name, long start, long end) throws IOException {
-		return server.query("SELECT count(\"value\") FROM " + from(name) + between(start, end)).path(0).path("values").path(0).path(1).asLong(0);
+		return server.query("SELECT count(\"value\") FROM " + from(name) + between(start, end)).path(0).path(VALUES).path(0).path(1).asLong(0);
 	}
 
 	// Fails when the server returns fewer points than it counted, for example because of a row limit
@@ -519,7 +547,7 @@ public class InfluxMigrationService implements DisposableBean {
 		if (counted == 0) {
 			return points;
 		}
-		server.query("SELECT \"value\" FROM " + from(name) + between(start, end)).path(0).path("values").forEach(row -> {
+		server.query("SELECT \"value\" FROM " + from(name) + between(start, end)).path(0).path(VALUES).forEach(row -> {
 			if (!Objects.requireNonNull(row.get(1)).isNull()) {
 				points.put(row.get(0).asLong(), row.get(1).decimalValue());
 			}

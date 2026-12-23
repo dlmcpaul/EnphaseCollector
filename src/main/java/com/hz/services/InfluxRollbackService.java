@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,10 +25,12 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static com.hz.configuration.Profiles.INFLUXDB;
 import static com.hz.services.InfluxHttpClient.DATABASE;
+import static com.hz.services.InfluxHttpClient.VALUES;
 import static com.hz.services.InfluxHttpClient.identifier;
 
 /**
@@ -68,7 +71,6 @@ public class InfluxRollbackService {
 	private final InfluxMigrationSettings settings;
 	private final Duration recent;
 	private final InfluxHttpClient source;
-	private final InfluxHttpClient target;
 	// Comparing reads much more than the other requests, so it may take longer
 	private final InfluxHttpClient compareSource;
 	private final InfluxHttpClient compareTarget;
@@ -77,7 +79,7 @@ public class InfluxRollbackService {
 	private final NavigableMap<Long, Long> incomplete = new TreeMap<>();       // start and end of ranges
 	private Instant comparedAt;
 	private final Map<String, String> notCompared = new TreeMap<>();           // measurements a repair does not copy, with the reason
-	private volatile Status last = new Status(Readiness.CHECKING, "Not checked yet", null, null, null, null);
+	private final AtomicReference<Status> last = new AtomicReference<>(new Status(Readiness.CHECKING, "Not checked yet", null, null, null, null));
 	private volatile boolean stale = true;
 	private Thread refresher;
 
@@ -92,14 +94,13 @@ public class InfluxRollbackService {
 		Duration intervals = Duration.ofMillis(3L * properties.getRefreshSeconds());
 		this.recent = intervals.compareTo(MINIMUM_RECENT) > 0 ? intervals : MINIMUM_RECENT;
 		this.source = InfluxHttpClient.source(properties, settings, settings.getMirrorTimeout());
-		this.target = InfluxHttpClient.target(properties, settings, settings.getMirrorTimeout());
 		this.compareSource = InfluxHttpClient.source(properties, settings, settings.getCopyTimeout());
 		this.compareTarget = InfluxHttpClient.target(properties, settings, settings.getCopyTimeout());
 	}
 
 	// Never blocks.  The check runs in the background, at most once per refresh time.
 	public synchronized Status status() {
-		Status cached = last;
+		Status cached = last.get();
 		boolean old = stale || cached.checkedAt() == null
 				|| !settings.getClock().instant().isBefore(cached.checkedAt().plus(settings.getRollbackRefresh()));
 		if (old && (refresher == null || !refresher.isAlive())) {
@@ -124,14 +125,15 @@ public class InfluxRollbackService {
 
 	void invalidate() {
 		stale = true;
-		if (last.status() == Readiness.READY) {
-			last = new Status(Readiness.CHECKING, "Checking again", null, null, last.newestReading(), last.checkedAt());
+		Status previous = last.get();
+		if (previous.status() == Readiness.READY) {
+			last.set(new Status(Readiness.CHECKING, "Checking again", null, null, previous.newestReading(), previous.checkedAt()));
 		}
 	}
 
 	public synchronized Status refreshNow() {
 		refresh();
-		return last;
+		return last.get();
 	}
 
 	private void refresh() {
@@ -139,13 +141,13 @@ public class InfluxRollbackService {
 		Instant now = settings.getClock().instant();
 		try {
 			synchronized (verified) {
-				last = evaluate(now);
+				last.set(evaluate(now));
 			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		} catch (Exception e) {
 			log.warn("InfluxDB rollback check failed: {}", e.getMessage());
-			last = notReady(e.getMessage(), null, null, null, now);
+			last.set(notReady(e.getMessage(), null, null, null, now));
 		}
 	}
 
@@ -175,7 +177,7 @@ public class InfluxRollbackService {
 			return compare(newest, now);
 		} catch (IOException e) {
 			// The message starts with the name of the server that failed
-			String reason = e.getMessage().startsWith(InfluxHttpClient.TARGET)
+			String reason = e.getMessage().startsWith(InfluxHttpClient.TARGET_LABEL)
 					? "Cannot compare with InfluxDB 2.x. If it is lost, restore the old settings now. " : "The old server does not answer. ";
 			return notReady(reason + e.getMessage(), null, null, newest, now);
 		}
@@ -193,12 +195,7 @@ public class InfluxRollbackService {
 	// The last days are compared by timestamps, what is older by daily counts when first checked after a start.
 	// A range found incomplete stays compared until it is complete.
 	private Status compare(Instant newest, Instant now) throws IOException, InterruptedException {
-		notCompared.clear();
-		compareTarget.measurements().forEach((name, reason) -> {
-			if (!reason.isEmpty()) {
-				notCompared.put(name, reason);
-			}
-		});
+		findNotCompared();
 		Instant newestOnTarget = edge(compareTarget, "DESC");
 		if (newestOnTarget != null && newestOnTarget.isAfter(now.plus(AHEAD))) {
 			return clockWrong(newest, now);
@@ -224,49 +221,18 @@ public class InfluxRollbackService {
 		incomplete.tailMap(recentStart).keySet().removeIf(hour -> !expected.containsKey(hour));
 
 		Set<String> metrics = new HashSet<>();
-		for (int first = 0; first < unverified.size(); ) {
-			long from = unverified.get(first);
-			int next = first + 1;
-			while (next < unverified.size() && unverified.get(next) == unverified.get(next - 1) + HOUR && next - first < HOURS_PER_READ) {
-				next++;
-			}
-			long to = unverified.get(next - 1) + HOUR;
-			Map<String, NavigableSet<Long>> wanted = timestamps(compareTarget, from, to);
-			Status trouble = drain(newest, now);
+		for (List<Long> hours : consecutive(unverified)) {
+			Status trouble = compareHours(hours, expected, held, metrics, newest, now);
 			if (trouble != null) {
 				return trouble;
 			}
-			Map<String, NavigableSet<Long>> present = timestamps(compareSource, from, to);
-			for (long hour : unverified.subList(first, next)) {
-				Set<String> lacking = lacking(wanted, present, expected.get(hour), hour, hour + HOUR);
-				if (lacking.isEmpty()) {
-					incomplete.remove(hour);
-					verified.put(hour, new Counts(expected.get(hour), held.getOrDefault(hour, Map.of())));
-				} else {
-					metrics.addAll(lacking);
-					incomplete.put(hour, hour + HOUR);
-					verified.remove(hour);
-				}
-			}
-			first = next;
 		}
 		Status trouble = drain(newest, now);
 		if (trouble != null) {
 			return trouble;
 		}
 
-		// Ranges found incomplete earlier that are no longer among the recent hours
-		for (Map.Entry<Long, Long> range : List.copyOf(incomplete.headMap(recentStart).entrySet())) {
-			long from = Math.max(kept, range.getKey());
-			long to = range.getValue();
-			Set<String> lacking = from < to ? compareRange(from, to) : Set.of();
-			if (lacking.isEmpty()) {
-				incomplete.remove(range.getKey());
-			} else {
-				metrics.addAll(lacking);
-			}
-		}
-
+		compareIncomplete(kept, recentStart, metrics);
 		if (comparedAt == null) {
 			compareDays(kept, recentStart, metrics);
 		}
@@ -278,6 +244,68 @@ public class InfluxRollbackService {
 		}
 		return new Status(Readiness.READY, "The old server holds every reading of the last 7 days and as many per day before that. "
 				+ "'Copy missing readings back' compares everything." + skipped(), null, null, newest, now);
+	}
+
+	private void findNotCompared() throws IOException {
+		notCompared.clear();
+		compareTarget.measurements().forEach((name, reason) -> {
+			if (!reason.isEmpty()) {
+				notCompared.put(name, reason);
+			}
+		});
+	}
+
+	// Splits the hours into runs without a gap, short enough to be read at once
+	private List<List<Long>> consecutive(List<Long> hours) {
+		List<List<Long>> runs = new ArrayList<>();
+		List<Long> run = List.of();
+		for (long hour : hours) {
+			if (run.isEmpty() || run.size() == HOURS_PER_READ || hour != run.getLast() + HOUR) {
+				run = new ArrayList<>();
+				runs.add(run);
+			}
+			run.add(hour);
+		}
+		return runs;
+	}
+
+	// Compares consecutive hours by timestamps.  Returns what makes comparing pointless now, or null.
+	private Status compareHours(List<Long> hours, Map<Long, Map<String, Long>> expected, Map<Long, Map<String, Long>> held, Set<String> metrics,
+			Instant newest, Instant now) throws IOException, InterruptedException {
+		long from = hours.getFirst();
+		long to = hours.getLast() + HOUR;
+		Map<String, NavigableSet<Long>> wanted = timestamps(compareTarget, from, to);
+		Status trouble = drain(newest, now);
+		if (trouble != null) {
+			return trouble;
+		}
+		Map<String, NavigableSet<Long>> present = timestamps(compareSource, from, to);
+		for (long hour : hours) {
+			Set<String> lacking = lacking(wanted, present, expected.get(hour), hour, hour + HOUR);
+			if (lacking.isEmpty()) {
+				incomplete.remove(hour);
+				verified.put(hour, new Counts(expected.get(hour), held.getOrDefault(hour, Map.of())));
+			} else {
+				metrics.addAll(lacking);
+				incomplete.put(hour, hour + HOUR);
+				verified.remove(hour);
+			}
+		}
+		return null;
+	}
+
+	// Ranges found incomplete earlier that are no longer among the recent hours
+	private void compareIncomplete(long kept, long recentStart, Set<String> metrics) throws IOException {
+		for (Map.Entry<Long, Long> range : List.copyOf(incomplete.headMap(recentStart).entrySet())) {
+			long from = Math.max(kept, range.getKey());
+			long to = range.getValue();
+			Set<String> lacking = from < to ? compareRange(from, to) : Set.of();
+			if (lacking.isEmpty()) {
+				incomplete.remove(range.getKey());
+			} else {
+				metrics.addAll(lacking);
+			}
+		}
 	}
 
 	// Everything older than the hours compared by timestamps
@@ -326,7 +354,7 @@ public class InfluxRollbackService {
 		for (Map.Entry<String, Long> metric : expected.entrySet()) {
 			NavigableSet<Long> times = wanted.getOrDefault(metric.getKey(), Collections.emptyNavigableSet()).subSet(from, true, to, false);
 			if (times.size() < metric.getValue()) {
-				throw new IOException(InfluxHttpClient.TARGET + ": read only %d of %d points".formatted(times.size(), metric.getValue()));
+				throw new IOException(InfluxHttpClient.TARGET_LABEL + ": read only %d of %d points".formatted(times.size(), metric.getValue()));
 			}
 			if (!present.getOrDefault(metric.getKey(), Collections.emptyNavigableSet()).containsAll(times)) {
 				result.add(metric.getKey());
@@ -360,7 +388,7 @@ public class InfluxRollbackService {
 	}
 
 	private boolean hasDatabase() throws IOException {
-		for (JsonNode row : source.query("SHOW DATABASES").path(0).path("values")) {
+		for (JsonNode row : source.query("SHOW DATABASES").path(0).path(VALUES)) {
 			if (DATABASE.equals(row.path(0).asText())) {
 				return true;
 			}
@@ -374,7 +402,7 @@ public class InfluxRollbackService {
 			if (notCompared.containsKey(series.path("name").asText())) {
 				continue;
 			}
-			long time = series.path("values").path(0).path(0).asLong();
+			long time = series.path(VALUES).path(0).path(0).asLong();
 			if (edge == null || (order.equals("ASC") ? time < edge : time > edge)) {
 				edge = time;
 			}
@@ -391,7 +419,7 @@ public class InfluxRollbackService {
 	private NavigableMap<Long, Map<String, Long>> counts(InfluxHttpClient server, long from, long to, long bucket) throws IOException {
 		String query = "SELECT count(\"value\") FROM " + ALL_MEASUREMENTS + between(from, to) + " GROUP BY time(" + bucket + "ms) fill(none)";
 		NavigableMap<Long, Map<String, Long>> counts = new TreeMap<>();
-		server.query(query).forEach(series -> series.path("values").forEach(row -> {
+		server.query(query).forEach(series -> series.path(VALUES).forEach(row -> {
 			if (row.path(1).asLong(0) > 0 && !notCompared.containsKey(series.path("name").asText())) {
 				counts.computeIfAbsent(row.path(0).asLong(), start -> new HashMap<>())
 						.merge(series.path("name").asText(), row.path(1).asLong(), Long::sum);
@@ -404,7 +432,7 @@ public class InfluxRollbackService {
 		Map<String, NavigableSet<Long>> times = new HashMap<>();
 		server.query("SELECT \"value\" FROM " + ALL_MEASUREMENTS + between(from, to)).forEach(series -> {
 			NavigableSet<Long> metric = times.computeIfAbsent(series.path("name").asText(), name -> new TreeSet<>());
-			series.path("values").forEach(row -> metric.add(row.path(0).asLong()));
+			series.path(VALUES).forEach(row -> metric.add(row.path(0).asLong()));
 		});
 		return times;
 	}

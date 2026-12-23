@@ -38,6 +38,7 @@ public class InfluxDBSetup {
 
 	private static final String RETENTION_POLICY = "autogen";
 	private static final String UPGRADED_BUCKET_NAME = SOLAR_DATABASE_NAME + "/" + RETENTION_POLICY;
+	private static final String ORG_ID = "orgID";
 	private static final int SECONDS_PER_DAY = 86400;
 	private static final int KEEP_EVERYTHING = 0;
 	private static final Duration REJECTED_RETRY_INTERVAL = Duration.ofMinutes(5);
@@ -140,7 +141,8 @@ public class InfluxDBSetup {
 			send(request(url("query").build()).post(new FormBody.Builder().add("q", query).build()).build());
 		} catch (RejectedException e) {
 			if (e.status == 401 || e.status == 403) {
-				e.advice = "This is InfluxDB 1.x: create database '%s' on the server, or use a token allowed to create it".formatted(SOLAR_DATABASE_NAME);
+				throw new RejectedException(e.status, e.getMessage(),
+						"This is InfluxDB 1.x: create database '%s' on the server, or use a token allowed to create it".formatted(SOLAR_DATABASE_NAME));
 			}
 			throw e;
 		}
@@ -159,7 +161,7 @@ public class InfluxDBSetup {
 	// Writes and InfluxQL queries reach whichever bucket the default mapping of the database points to.
 	// The server removes a mapping together with its bucket, and keeps one explicit mapping as default.
 	private void ensureSolarMapping(String orgId) throws IOException {
-		JsonNode mappings = send(request(url("api/v2/dbrps").addQueryParameter("orgID", orgId).addQueryParameter("db", SOLAR_DATABASE_NAME).build()).build())
+		JsonNode mappings = send(request(url("api/v2/dbrps").addQueryParameter(ORG_ID, orgId).addQueryParameter("db", SOLAR_DATABASE_NAME).build()).build())
 				.path("content");
 		for (JsonNode mapping : mappings) {
 			if (mapping.path("default").asBoolean()) {
@@ -174,7 +176,7 @@ public class InfluxDBSetup {
 			bucketId = createBucket(orgId, SOLAR_DATABASE_NAME, (long) retentionDays() * SECONDS_PER_DAY);
 		}
 		send(request(url("api/v2/dbrps").build()).post(json(Map.of(
-				"orgID", orgId,
+				ORG_ID, orgId,
 				"bucketID", bucketId,
 				"database", SOLAR_DATABASE_NAME,
 				"retention_policy", RETENTION_POLICY,
@@ -184,7 +186,7 @@ public class InfluxDBSetup {
 
 	private String findBucket(String orgId, String name) throws IOException {
 		try {
-			JsonNode buckets = send(request(url("api/v2/buckets").addQueryParameter("orgID", orgId).addQueryParameter("name", name).build()).build()).path("buckets");
+			JsonNode buckets = send(request(url("api/v2/buckets").addQueryParameter(ORG_ID, orgId).addQueryParameter("name", name).build()).build()).path("buckets");
 			for (JsonNode bucket : buckets) {
 				if (name.equals(bucket.path("name").asText())) {
 					return bucket.path("id").asText();
@@ -202,7 +204,7 @@ public class InfluxDBSetup {
 	// A retention of 0 seconds keeps data forever
 	private String createBucket(String orgId, String name, long retentionSeconds) throws IOException {
 		List<Object> rules = retentionSeconds > 0 ? List.of(Map.of("type", "expire", "everySeconds", retentionSeconds)) : List.of();
-		String id = send(request(url("api/v2/buckets").build()).post(json(Map.of("orgID", orgId, "name", name, "retentionRules", rules))).build())
+		String id = send(request(url("api/v2/buckets").build()).post(json(Map.of(ORG_ID, orgId, "name", name, "retentionRules", rules))).build())
 				.path("id").asText();
 		log.info("Created InfluxDB bucket {}", name);
 		return id;
@@ -236,11 +238,16 @@ public class InfluxDBSetup {
 
 	private static class RejectedException extends IOException {
 		private final int status;
-		private String advice;
+		private final String advice;
 
 		RejectedException(int status, String message) {
+			this(status, message, null);
+		}
+
+		RejectedException(int status, String message, String advice) {
 			super(message);
 			this.status = status;
+			this.advice = advice;
 		}
 
 		boolean isTemporary() {

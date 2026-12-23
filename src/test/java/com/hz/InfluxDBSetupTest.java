@@ -45,6 +45,7 @@ import java.util.TreeSet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.awaitility.Awaitility.await;
 
 // Acceptance tests A1 to A6 for the InfluxDB 2.x setup. Each test starts from an emptied server.
 @Testcontainers
@@ -157,7 +158,7 @@ class InfluxDBSetupTest {
 
 	@ParameterizedTest
 	@ValueSource(strings = {V207, V210})
-	void a5RejectedWriteIsLoggedWithoutTheToken(String image, CapturedOutput output) throws Exception {
+	void a5RejectedWriteIsLoggedWithoutTheToken(String image, CapturedOutput output) throws IOException {
 		Server server = emptyServer(image);
 		String writeOnly = server.writeOnlyToken(server.createBucket("unrelated"));
 		App app = app(server.properties(writeOnly));
@@ -165,7 +166,8 @@ class InfluxDBSetupTest {
 		app.collect(5.5);
 		awaitOutput(output, "InfluxDB rejected write");
 		app.collect(6.5);
-		Thread.sleep(1500);
+		// A second log entry would follow within this time
+		await().during(Duration.ofMillis(1500)).until(() -> output.getAll().contains("InfluxDB rejected write"));
 
 		assertThat(output.getAll().lines().filter(l -> l.contains("InfluxDB rejected write")))
 				.singleElement().asString().contains("ERROR", "404");
@@ -236,10 +238,8 @@ class InfluxDBSetupTest {
 		}
 	}
 
-	private static void awaitOutput(CapturedOutput output, String text) throws InterruptedException {
-		for (int i = 0; i < 100 && !output.getAll().contains(text); i++) {
-			Thread.sleep(100);
-		}
+	private static void awaitOutput(CapturedOutput output, String text) {
+		await().until(() -> output.getAll().contains(text));
 	}
 
 	private App app(EnphaseCollectorProperties properties) {
