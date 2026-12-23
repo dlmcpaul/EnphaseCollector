@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.Response;
 import org.influxdb.BatchOptions;
 import org.influxdb.InfluxDB;
 import org.influxdb.InfluxDBFactory;
@@ -16,6 +17,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
 import static com.hz.configuration.Profiles.INFLUXDB;
 
 @Configuration
@@ -25,9 +30,13 @@ public class InfluxDBConfig {
 
 	private final EnphaseCollectorProperties config;
 
-	private static final String SOLAR_DATABASE_NAME = "solardb";
-	private static final String SOLAR_METRICS_DATABASE_NAME = "collectorStats";
-	private static final String SOLAR_METRICS_ORGANISATION = "hzindustries";
+	static final String SOLAR_DATABASE_NAME = "solardb";
+	static final String SOLAR_METRICS_DATABASE_NAME = "collectorStats";
+	private static final int REJECTED_WRITE_READ_LIMIT = 64 * 1024;
+	private static final int REJECTED_WRITE_LOG_LENGTH = 1000;
+	private static final long REJECTED_WRITE_LOG_INTERVAL = TimeUnit.MINUTES.toNanos(1);
+
+	private final AtomicLong lastRejectedWriteLog = new AtomicLong(System.nanoTime() - REJECTED_WRITE_LOG_INTERVAL);
 
 	@Bean
 	@Profile({INFLUXDB})
@@ -56,7 +65,7 @@ public class InfluxDBConfig {
 
 				@Override
 				public String org () {
-					return SOLAR_METRICS_ORGANISATION;
+					return config.getInfluxdbResource().getOrg();
 				}
 				@Override
 				public String get(@NotNull String k) {
@@ -114,7 +123,7 @@ public class InfluxDBConfig {
 
 	@Bean
 	@Profile({INFLUXDB})
-	public InfluxDB destinationInfluxDB() {
+	public InfluxDB destinationInfluxDB(InfluxDBSetup influxDBSetup) {
 		log.info("Writing solar stats to influx database at {}", config.getInfluxdbResource().getUrl());
 
 		InfluxDB database;
@@ -135,7 +144,9 @@ public class InfluxDBConfig {
 							.method(original.method(), original.body())
 							.build();
 
-					return chain.proceed(request);
+					Response response = chain.proceed(request);
+					handleRejectedWrite(response, influxDBSetup);
+					return response;
 				});
 				database = InfluxDBFactory.connect(config.getInfluxdbResource().getUrl(), client);
 			} else {
@@ -143,7 +154,10 @@ public class InfluxDBConfig {
 				database = InfluxDBFactory.connect(config.getInfluxdbResource().getUrl(), config.getInfluxdbResource().getUser(), config.getInfluxdbResource().getPassword());
 			}
 
-			database.query(new Query("CREATE DATABASE \"%1s\" WITH DURATION 365d".formatted(SOLAR_DATABASE_NAME)));
+			// With a token InfluxDBSetup prepares the server before the first write, as it may not be reachable yet
+			if (!config.getInfluxdbResource().isTokenSet()) {
+				database.query(new Query("CREATE DATABASE \"%1s\" WITH DURATION 365d".formatted(SOLAR_DATABASE_NAME)));
+			}
 		} catch (Exception e) {
 			log.error("InfluxDB Exception: {}", e.getMessage());
 			throw e;
@@ -153,5 +167,26 @@ public class InfluxDBConfig {
 		database.enableBatch(BatchOptions.DEFAULTS);
 		database.setLogLevel(InfluxDB.LogLevel.NONE);
 		return database;
+	}
+
+	// The batching client retries or drops failed writes without telling anyone
+	private void handleRejectedWrite(Response response, InfluxDBSetup influxDBSetup) throws IOException {
+		if (response.isSuccessful() || !response.request().url().encodedPath().endsWith("/write")) {
+			return;
+		}
+		if (response.code() == 404) {
+			influxDBSetup.writeTargetMissing();
+		}
+		long now = System.nanoTime();
+		long last = lastRejectedWriteLog.get();
+		if (now - last >= REJECTED_WRITE_LOG_INTERVAL && lastRejectedWriteLog.compareAndSet(last, now)) {
+			// Redact before cutting, so that no part of the token survives the cut
+			String message = response.peekBody(REJECTED_WRITE_READ_LIMIT).string()
+					.replace(config.getInfluxdbResource().getToken(), "***")
+					.replaceAll("\\p{Cc}", " ")
+					.strip();
+			log.error("InfluxDB rejected write with status {}: {}", response.code(),
+					message.substring(0, Math.min(message.length(), REJECTED_WRITE_LOG_LENGTH)));
+		}
 	}
 }

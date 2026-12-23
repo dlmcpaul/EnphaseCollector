@@ -124,6 +124,9 @@ Available environment variables descriptions:
 - ENVOY_INFLUXDBRESOURCE_PORT     Set to your Influx Database Port No
 - ENVOY_INFLUXDBRESOURCE_USER     Set if your Influx Database needs a user/password
 - ENVOY_INFLUXDBRESOURCE_PASSWORD Set if your Influx Database needs a user/password
+- ENVOY_INFLUXDBRESOURCE_TOKEN    Set to your API token for InfluxDB 2.x (used instead of user/password)
+- ENVOY_INFLUXDBRESOURCE_ORG      InfluxDB 2.x organisation the token belongs to.  Default hzindustries
+- ENVOY_INFLUXDBRESOURCE_RETENTIONDAYS Days of solar history to keep, used only when a token is set and solardb is being created.  Default 365, 0 keeps everything
 - ENVOY_PVOUTPUTRESOURCE_SYSTEMID Set to your pvoutput systemid
 - ENVOY_PVOUTPUTRESOURCE_KEY      Set to your pvoutput key
 - ENVOY_MQQTRESOURCE_HOST         Set to your MQTT Server IP Address
@@ -195,6 +198,7 @@ While I make every effort to make this application secure I cannot make any guar
 - If profile set to influxdb then an 
 Influx DB is needed for storage of the statistics (Will autocreate 2 databases called 'solardb' and 'collectorStats')
 
+  InfluxDB 1.8 and 2.x are supported.  For 2.x set a token.  The application then creates the buckets 'solardb' and 'collectorStats' and maps the database 'solardb' to its bucket.  A bucket called 'solardb/autogen' (as made by `influxd upgrade`) is used if present.  A token without permission to create these still works if they have been prepared beforehand
 - If profile set to pvoutput then every 5m the stats will be uploaded to your account at https://pvoutput.org (you will need to create an account to to get the systemid and key)
 
 - You can set multiple profiles separated by a comma eg influxdb,pvoutput
@@ -213,7 +217,7 @@ You will need the following tools installed to develop and build this code.
 - Docker to support the testing
 
 There are also modules built in if you want to store the data somewhere other than the internal database.  To use them you will need an installation or authentication for the specific system:
-- InfluxDB 1.8
+- InfluxDB 1.8 or 2.x
 - PvOutput system id and key
 - Prometheus
 - Mqtt Server
